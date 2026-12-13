@@ -14,6 +14,9 @@ enum HarfBuzz {
         var gid: UInt32
         var advance: Int32
         var cluster: UInt32
+        var advanceY: Int32
+        var offsetX: Int32
+        var offsetY: Int32
     }
 
     private static func makeBlob(_ data: Data) -> OpaquePointer? {
@@ -56,7 +59,10 @@ enum HarfBuzz {
             glyphs.append(ShapedGlyph(
                 gid: infos![i].codepoint,
                 advance: positions![i].x_advance,
-                cluster: infos![i].cluster
+                cluster: infos![i].cluster,
+                advanceY: positions![i].y_advance,
+                offsetX: positions![i].x_offset,
+                offsetY: positions![i].y_offset
             ))
         }
         return glyphs

@@ -44,7 +44,17 @@ public struct PDFImageData: Sendable {
         self.filter = filter
         self.softMask = softMask
         var hash: UInt64 = 0xcbf29ce484222325
-        for byte in [UInt8("I".utf8.first!)] + data.prefix(64) { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
-        self.key = "img:\(width)x\(height):\(data.count):\(hash)"
+        func append<S: Sequence>(_ bytes: S) where S.Element == UInt8 {
+            for byte in bytes { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        }
+        append("\(width):\(height):\(bitsPerComponent):\(colorSpace.rawValue):\(filter ?? "raw"):\(data.count):".utf8)
+        append(data)
+        if let softMask {
+            append("mask:\(softMask.width):\(softMask.height):\(softMask.data.count):".utf8)
+            append(softMask.data)
+        } else {
+            append("no-mask".utf8)
+        }
+        self.key = "img:\(hash)"
     }
 }

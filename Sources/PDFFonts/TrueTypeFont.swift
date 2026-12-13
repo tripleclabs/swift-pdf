@@ -9,14 +9,15 @@ public enum FontError: Error { case couldNotLoad }
 /// A TrueType/OpenType font loaded for embedding. Shapes text via HarfBuzz,
 /// accumulates the glyphs actually used, and at document finalize subsets the
 /// font and emits a Type0/CIDFontType2 structure with `/W` widths and a
-/// `/ToUnicode` map (so the text stays extractable/searchable).
+/// `/ToUnicode` map. Positioned runs also carry ActualText so clusters and
+/// different source sequences sharing a GID remain extractable/searchable.
 public final class TrueTypeFont: EmbeddedFont {
     private let hb: HBFont
     public let fontKey: String
     public var usesHexString: Bool { true }   // Identity-H: 2-byte glyph ids
 
     private var usedGIDs: Set<UInt32> = []
-    private var gidToScalar: [UInt32: UInt32] = [:]
+    private var gidToText: [UInt32: String] = [:]
     private let subsetTag: String
 
     public init(data: Data, faceIndex: Int = 0) throws {
@@ -45,20 +46,50 @@ public final class TrueTypeFont: EmbeddedFont {
         Double(hb.extents.ascender) * size / Double(hb.unitsPerEm)
     }
 
+    public func descent(forSize size: Double) -> Double {
+        -Double(hb.extents.descender) * size / Double(hb.unitsPerEm)
+    }
+
+    /// Legacy unpositioned operand. Prefer `encodeGlyphRun` (or `show`) to
+    /// preserve shaped placement and logical text for complex clusters.
     public func encode(_ text: String, size: Double) -> (operand: [UInt8], width: Double) {
-        let scalarsByOffset = Self.scalarsByUTF8Offset(text)
         var operand: [UInt8] = []
         var advance = 0
-        for g in hb.shape(text) {
-            usedGIDs.insert(g.gid)
+        for g in registerGlyphs(text) {
             operand.append(UInt8(g.gid >> 8))
             operand.append(UInt8(g.gid & 0xFF))
             advance += Int(g.advance)
-            if gidToScalar[g.gid] == nil, let s = scalarsByOffset[Int(g.cluster)] {
-                gidToScalar[g.gid] = s
-            }
         }
         return (operand, Double(advance) * size / Double(hb.unitsPerEm))
+    }
+
+    public func encodeGlyphRun(_ text: String, size: Double) -> EmbeddedGlyphRun? {
+        let scale = size / Double(hb.unitsPerEm)
+        let glyphs = registerGlyphs(text).map { glyph in
+            EmbeddedGlyph(operand: [UInt8(glyph.gid >> 8), UInt8(glyph.gid & 0xFF)],
+                advance: Point(x: Double(glyph.advance) * scale, y: Double(glyph.advanceY) * scale),
+                offset: Point(x: Double(glyph.offsetX) * scale, y: Double(glyph.offsetY) * scale))
+        }
+        // A GID can represent different source sequences in different runs.
+        // ActualText also handles clusters painted by more than one glyph.
+        return EmbeddedGlyphRun(glyphs: glyphs, actualText: text)
+    }
+
+    private func registerGlyphs(_ text: String) -> [HarfBuzz.ShapedGlyph] {
+        let glyphs = hb.shape(text)
+        let bytes = Array(text.utf8)
+        let boundaries = Array(Set(glyphs.map { Int($0.cluster) } + [bytes.count])).sorted()
+        let clusterText = Dictionary(uniqueKeysWithValues: zip(boundaries, boundaries.dropFirst()).map { start, end in
+            (start, String(decoding: bytes[start..<end], as: UTF8.self))
+        })
+        var seenClusters: Set<UInt32> = []
+        for glyph in glyphs {
+            usedGIDs.insert(glyph.gid)
+            if seenClusters.insert(glyph.cluster).inserted, gidToText[glyph.gid] == nil {
+                gidToText[glyph.gid] = clusterText[Int(glyph.cluster)]
+            }
+        }
+        return glyphs
     }
 
     public func buildFontObject(into writer: PDFWriter) -> Int {
@@ -127,7 +158,7 @@ public final class TrueTypeFont: EmbeddedFont {
     // MARK: - ToUnicode
 
     private func buildToUnicodeCMap() -> [UInt8] {
-        let entries = gidToScalar.sorted { $0.key < $1.key }
+        let entries = gidToText.sorted { $0.key < $1.key }
         var s = """
         /CIDInit /ProcSet findresource begin
         12 dict begin
@@ -143,8 +174,8 @@ public final class TrueTypeFont: EmbeddedFont {
         for chunk in stride(from: 0, to: entries.count, by: 100) {
             let slice = entries[chunk..<min(chunk + 100, entries.count)]
             s += "\(slice.count) beginbfchar\n"
-            for (gid, scalar) in slice {
-                s += "<\(Self.hex4(UInt16(gid & 0xFFFF)))> <\(Self.utf16BEHex(scalar))>\n"
+            for (gid, text) in slice {
+                s += "<\(Self.hex4(UInt16(gid & 0xFFFF)))> <\(text.utf16.map(Self.hex4).joined())>\n"
             }
             s += "endbfchar\n"
         }
@@ -159,27 +190,9 @@ public final class TrueTypeFont: EmbeddedFont {
 
     // MARK: - Helpers
 
-    private static func scalarsByUTF8Offset(_ text: String) -> [Int: UInt32] {
-        var map: [Int: UInt32] = [:]
-        var offset = 0
-        for scalar in text.unicodeScalars {
-            map[offset] = scalar.value
-            offset += String(scalar).utf8.count
-        }
-        return map
-    }
-
     private static func hex4(_ v: UInt16) -> String {
         let h = String(v, radix: 16, uppercase: true)
         return String(repeating: "0", count: 4 - h.count) + h
-    }
-
-    /// UTF-16 big-endian hex of a scalar (surrogate pair if outside the BMP).
-    private static func utf16BEHex(_ scalar: UInt32) -> String {
-        if scalar <= 0xFFFF { return hex4(UInt16(scalar)) }
-        let v = scalar - 0x10000
-        let hi = UInt16(0xD800 + (v >> 10)), lo = UInt16(0xDC00 + (v & 0x3FF))
-        return hex4(hi) + hex4(lo)
     }
 
     private static func fnv1a(_ data: Data) -> UInt64 {

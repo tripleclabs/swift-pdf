@@ -21,6 +21,7 @@ public final class DrawingContext {
     private var content: [UInt8] = []
     private var state = State()
     private var stack: [State] = []
+    private var hasActualTextScope = false
 
     init(page: PDFPage?) {
         self.page = page
@@ -126,6 +127,20 @@ public final class DrawingContext {
 
     // MARK: - Text
 
+    /// Associate several drawing calls (such as a list marker and styled text)
+    /// with one logical string. The outermost scope supplies the source text;
+    /// nested scopes and embedded-font replacement strings are suppressed.
+    /// This groups extraction text without changing fonts or glyph positions.
+    public func withActualText(_ text: String, _ body: (DrawingContext) throws -> Void) rethrows {
+        if hasActualTextScope { try body(self); return }
+        let bytes: [UInt8] = [0xFE, 0xFF] + text.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] }
+        let hex = String(decoding: PDFObject.hexString(bytes).serializedBytes, as: UTF8.self)
+        emit("/Span << /ActualText \(hex) >> BDC")
+        hasActualTextScope = true
+        defer { hasActualTextScope = false; emit("EMC") }
+        try body(self)
+    }
+
     /// Select the font and size used by subsequent `show` calls. Registers the
     /// font as a page resource.
     public func setFont(_ font: StandardFont, size: Double) {
@@ -146,12 +161,16 @@ public final class DrawingContext {
     /// Draw `text` with the current font, with its baseline origin at `point`.
     /// `setFont(_:size:)` must have been called first.
     ///
-    /// In this milestone only printable ASCII is encoded; characters outside
-    /// `0x20…0x7E` are dropped (WinAnsi high range arrives with the text layer's
-    /// encoding work).
+    /// Embedded fonts can provide positioned glyphs and logical source text;
+    /// standard fonts use WinAnsi encoding.
     public func show(_ text: String, at point: Point) {
         guard let resource = state.fontResource else {
             preconditionFailure("setFont(_:size:) must be called before show(_:at:)")
+        }
+        if let embedded = state.embedded,
+           let run = embedded.encodeGlyphRun(text, size: state.fontSize) {
+            show(run, at: point, resource: resource, usesHexString: embedded.usesHexString)
+            return
         }
         emit("BT")
         emit("/\(resource) \(num(state.fontSize)) Tf")
@@ -175,6 +194,30 @@ public final class DrawingContext {
         }
         line.append(contentsOf: Array(" Tj".utf8))
         emitRaw(line)
+        emit("ET")
+    }
+
+    private func show(_ run: EmbeddedGlyphRun, at point: Point, resource: String, usesHexString: Bool) {
+        guard !run.glyphs.isEmpty else { return }
+        if let text = run.actualText, !hasActualTextScope {
+            withActualText(text) { _ in show(run, at: point, resource: resource, usesHexString: usesHexString) }
+            return
+        }
+        emit("BT")
+        emit("/\(resource) \(num(state.fontSize)) Tf")
+        var pen = point
+        for glyph in run.glyphs {
+            emit("1 0 0 1 \(num(pen.x + glyph.offset.x)) \(num(pen.y + glyph.offset.y)) Tm")
+            var line: [UInt8] = []
+            if usesHexString {
+                PDFObject.hexString(glyph.operand).serialize(into: &line)
+            } else {
+                PDFObject.string(String(decoding: glyph.operand, as: UTF8.self)).serialize(into: &line)
+            }
+            line.append(contentsOf: Array(" Tj".utf8))
+            emitRaw(line)
+            pen = Point(x: pen.x + glyph.advance.x, y: pen.y + glyph.advance.y)
+        }
         emit("ET")
     }
 

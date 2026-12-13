@@ -32,6 +32,34 @@ has **zero native dependencies** at all.
 - **Images** — PNG (with alpha → `/SMask`) via libpng, JPEG via DCTDecode passthrough
 - **Compression** — FlateDecode stream compression (zlib)
 
+### Positioned embedded text
+
+`DrawingContext.show` uses the embedded font's optional `encodeGlyphRun` method.
+`TrueTypeFont` supplies HarfBuzz advances and x/y placement offsets in points;
+the context places each glyph at its shaped position, so kerning and combining
+marks survive PDF emission. The run's horizontal advance agrees with `width`.
+
+The ToUnicode map retains complete source clusters for ligatures. Each run also
+carries its original source string in a UTF-16BE `/ActualText` span. This preserves
+multi-glyph clusters and distinguishes decomposed and precomposed source strings
+even when they share glyph IDs. Readers must honor ActualText for those cases.
+
+Custom `EmbeddedFont` conformers can return an `EmbeddedGlyphRun` containing
+`EmbeddedGlyph` values with operands, advances, and offsets. The default method
+returns `nil`, preserving the existing `encode` path for older conformers.
+Standard-font WinAnsi output is unchanged. Direct calls to the legacy `encode`
+method return unpositioned operands; use `show` for positioned, extractable text.
+Paragraph bidi resolution, script itemization, and font fallback remain caller
+responsibilities.
+
+Use `context.withActualText("8. styled text") { context in ... }` to group a
+marker and several styled drawing calls into one logical extraction string.
+The outermost scope replaces the inner runs' source strings without changing
+their glyph positions. ActualText-aware extractors can associate a list marker
+with its styled text. This does not create a tagged PDF structure or guarantee
+reading order in readers that use geometric heuristics; PDFKit can still group
+separate numbers into a column.
+
 ## Installation
 
 Add the package to your `Package.swift`:
@@ -144,3 +172,60 @@ shadings/gradients, encryption, a reusable layout layer, and more.
 MIT — see [LICENSE](LICENSE). © Triple C Labs GmbH. All original work; the
 base-14 font width tables are factual metrics transcribed from the URW base-35
 AFMs (metric-compatible with the Adobe Core-14 standard fonts).
+
+### Links and outlines
+
+Create all pages before adding navigation. Page indices are zero-based, and
+coordinates are PDF points measured from the bottom-left corner:
+
+```swift
+let target = PDFDestination(pageIndex: 1, point: Point(x: 40, y: 760))
+try document.addLink(onPage: 0,
+    in: Rectangle(x: 40, y: 700, width: 120, height: 16),
+    target: .destination(target))
+try document.addLink(onPage: 0,
+    in: Rectangle(x: 40, y: 670, width: 120, height: 16),
+    target: .uri("https://example.com/a%20b"))
+try document.setOutline([
+    PDFOutline(title: "Chapter", destination: target, children: [])
+])
+```
+
+Links are borderless annotations. URI strings must be percent-encoded ASCII
+without whitespace/control characters. Outlines preserve Unicode titles and
+expand their complete child hierarchy. Invalid page indices, coordinates,
+URIs, and empty outline titles throw `PDFNavigationError` without replacing
+valid existing navigation. Coordinates must be finite and have magnitude below
+10 billion points, within the serializer's numeric range. Font ascent and
+positive descent metrics are available for constructing text annotation bounds.
+
+These are untagged navigation objects, not a tagged-PDF accessibility model.
+The implementation uses the Link annotations, explicit XYZ destinations, and
+outline objects described in ISO 32000-1, sections 12.5.6.5, 12.3.2, and 12.3.3.
+
+### Viewer page labels
+
+After creating pages, call `setPageLabels` with strictly ordered labeling ranges
+starting at physical page zero:
+
+```swift
+try document.setPageLabels([
+    .init(pageIndex: 0, style: .lowerRoman),
+    .init(pageIndex: 2, style: .decimal, prefix: "A-", start: 8)
+])
+```
+
+This writes a `/PageLabels` number tree in the document catalog. Ranges continue
+until the next range or the end of the document. Supported styles are decimal,
+upper/lower Roman, and upper/lower letters. A nil style writes a fixed prefix-only
+label; use one range per page for arbitrary complete labels. Prefixes use UTF-16BE
+text strings, preserving Unicode and surrogate pairs. These labels affect viewer
+navigation, independently of any text drawn on the page or annotation destinations.
+
+Pages must already exist, starts must be positive, and indices must be in bounds,
+strictly increasing, and begin at zero. Invalid calls throw `PDFPageLabelError`
+without replacing valid prior labels. `setPageLabels([])` removes the tree.
+Documents that do not opt in retain the existing catalog. This implements the
+page-label dictionaries described in ISO 32000-1, section 12.4.2; the
+[W3C PDF17 technique](https://www.w3.org/WAI/WCAG22/Techniques/pdf/PDF17)
+includes a worked example.

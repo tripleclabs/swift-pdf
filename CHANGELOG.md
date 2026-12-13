@@ -7,7 +7,22 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- Typed URI/internal Link annotations, explicit page destinations, and nested
+  Unicode outlines with validated page indices and coordinates.
+- Font descent metrics for annotation bounds; existing font conformers retain
+  a default implementation.
 - GitHub Actions CI (Linux amd64 + arm64 full, Linux `PDFCore`-only, macOS).
+- Optional `EmbeddedFont.encodeGlyphRun` API with advances and placement offsets
+  in points; existing conformers retain their legacy encoding behavior.
+- `DrawingContext.withActualText` groups markers and styled runs into one logical
+  text span, suppressing nested replacement strings and balancing throwing scopes.
+
+### Fixed
+- Image resource identity now covers complete samples, encoding metadata, and
+  alpha masks, so equal-size figures sharing a byte prefix remain distinct.
+- Embedded text now paints HarfBuzz kerning and mark positions instead of nominal
+  glyph advances. ToUnicode preserves ligature clusters; ActualText spans retain
+  the exact source for combining sequences and glyphs shared by different text.
 
 ### Changed
 - Require **Swift 6.3+** (Swift 6 language mode) and **macOS 26+**.

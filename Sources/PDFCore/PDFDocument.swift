@@ -18,6 +18,10 @@ public final class PDFDocument {
     /// stream payloads are compressed if that yields smaller output.
     public var compressor: StreamCompressor?
 
+    var links: [Int: [PDFLinkAnnotation]] = [:]
+    var outline: [PDFOutline] = []
+    var pageLabelRanges: [PDFPageLabel] = []
+
     public init(metadata: PDFMetadata = PDFMetadata()) {
         self.metadata = metadata
     }
@@ -97,8 +101,10 @@ public final class PDFDocument {
             return obj
         }
 
+        let pageObjects = pages.map { _ in writer.reserve() }
+        let navigation = navigationObjects(writer: writer, pageObjects: pageObjects)
         var kids: [PDFObject] = []
-        for page in pages {
+        for (pageIndex, page) in pages.enumerated() {
             let contentObj = writer.add(makeStream([], page.content))
 
             var resourcePairs: [(String, PDFObject)] = []
@@ -117,7 +123,7 @@ public final class PDFDocument {
                 resourcePairs.append(("XObject", .dict(xobjectSubdict)))
             }
 
-            let pageObj = writer.add(.dict([
+            var pagePairs: [(String, PDFObject)] = [
                 ("Type", .name("Page")),
                 ("Parent", .reference(pagesNode)),
                 ("MediaBox", .array([
@@ -125,8 +131,10 @@ public final class PDFDocument {
                 ])),
                 ("Resources", .dict(resourcePairs)),
                 ("Contents", .reference(contentObj)),
-            ]))
-            kids.append(.reference(pageObj))
+            ]
+            if let annotations = navigation.annotations[pageIndex] { pagePairs.append(("Annots", .array(annotations))) }
+            writer.set(pageObjects[pageIndex], .dict(pagePairs))
+            kids.append(.reference(pageObjects[pageIndex]))
         }
 
         writer.set(pagesNode, .dict([
@@ -134,10 +142,10 @@ public final class PDFDocument {
             ("Kids", .array(kids)),
             ("Count", .integer(pages.count)),
         ]))
-        writer.set(catalog, .dict([
-            ("Type", .name("Catalog")),
-            ("Pages", .reference(pagesNode)),
-        ]))
+        var catalogPairs: [(String, PDFObject)] = [("Type", .name("Catalog")), ("Pages", .reference(pagesNode))]
+        if let outline = navigation.outline { catalogPairs.append(("Outlines", .reference(outline))) }
+        if let labels = pageLabelObject(writer: writer) { catalogPairs.append(("PageLabels", .reference(labels))) }
+        writer.set(catalog, .dict(catalogPairs))
 
         var infoRef: Int?
         let infoPairs = metadata.infoDictionaryPairs

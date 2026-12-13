@@ -32,7 +32,8 @@ final class HBFont {
         hb_blob_destroy(blob)
     }
 
-    /// Shape `text` (LTR, auto-detected script), returning glyphs.
+    /// Shape a single run with auto-detected direction and script. Paragraph
+    /// bidi resolution and script/font itemization belong to the caller.
     func shape(_ text: String) -> [HarfBuzz.ShapedGlyph] {
         let buffer = hb_buffer_create()
         defer { hb_buffer_destroy(buffer) }
@@ -53,7 +54,10 @@ final class HBFont {
         for i in 0..<Int(count) {
             glyphs.append(.init(gid: infos![i].codepoint,
                                 advance: positions![i].x_advance,
-                                cluster: infos![i].cluster))
+                                cluster: infos![i].cluster,
+                                advanceY: positions![i].y_advance,
+                                offsetX: positions![i].x_offset,
+                                offsetY: positions![i].y_offset))
         }
         return glyphs
     }
